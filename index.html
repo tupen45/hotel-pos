@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Room Calendar — Bookings & Invoices</title>
+  <style>
+    :root{--cell-size:64px;--gap:6px;--accent:#2366d6;--occupied:#ffb74d;--occupied-2:#ef5350;--table-border:#ddd;--modal-bg:rgba(0,0,0,.5)}
+    body{font-family:system-ui,Segoe UI,Roboto,Arial;margin:18px;background:#f6f8fb;color:#111}
+    h2{margin:0 0 10px}
+    .topbar{display:flex;gap:12px;align-items:center;margin-bottom:14px}
+    label{font-size:14px}
+    input[type=date], input[type=number], input[type=text]{padding:6px;border-radius:6px;border:1px solid #ccc}
+    select{padding:6px;border-radius:6px;border:1px solid #ccc}
+    button{padding:8px 12px;border-radius:8px;border:0;background:var(--accent);color:white;cursor:pointer}
+    button.secondary{background:#fff;color:var(--accent);border:1px solid var(--accent)}
+    .legend{margin-left:auto;display:flex;gap:8px;align-items:center}
+    .legend .item{display:flex;gap:6px;align-items:center;font-size:13px}
+    .legend .sw{width:18px;height:18px;border-radius:4px;border:1px solid #ccc}
+
+    .calendar-wrap{overflow:auto;border:1px solid var(--table-border);background:white;padding:10px;border-radius:8px}
+    table.calendar{border-collapse:collapse;min-width:100%;}
+    table.calendar thead th{position:sticky;top:0;background:#fafbff;padding:8px 6px;border-bottom:1px solid var(--table-border);z-index:2}
+    table.calendar th, table.calendar td{border-right:1px solid var(--table-border);border-bottom:1px solid var(--table-border);}
+    table.calendar th:first-child, table.calendar td:first-child{position:sticky;left:0;background:#fff;z-index:3;border-right:1px solid var(--table-border)}
+    table.calendar th, table.calendar td{width:var(--cell-size);height:var(--cell-size);text-align:center;padding:6px;font-size:13px;vertical-align:middle}
+    table.calendar td.unassigned{background:#fff}
+    table.calendar td.occupied{background:linear-gradient(180deg,var(--occupied),var(--occupied-2));color:#2b2b2b;font-weight:600;position:relative}
+    table.calendar td:hover{filter:brightness(.98);cursor:pointer}
+    .room-name{font-weight:700;padding:6px 10px;text-align:left}
+
+    .controls{display:flex;gap:8px;align-items:center}
+    .info{margin-top:10px;font-size:13px;color:#444}
+
+    /* Tooltip */
+    .tooltip{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(100% + 6px);background:#fff;padding:8px;border-radius:6px;border:1px solid #ddd;box-shadow:0 6px 18px rgba(0,0,0,.08);min-width:160px;font-size:13px;display:none;z-index:10}
+    .tooltip .title{font-weight:700;margin-bottom:6px}
+    .tooltip button{background:#fff;color:var(--accent);border:1px solid var(--accent);padding:6px 8px}
+
+    /* Modal */
+    .modal-wrap{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:var(--modal-bg);z-index:50}
+    .modal{background:#fff;padding:18px;border-radius:10px;min-width:320px;box-shadow:0 20px 50px rgba(0,0,0,.3)}
+    .modal h3{margin-top:0}
+    .modal .row{display:flex;gap:8px;margin-bottom:8px}
+    .modal .row>label{flex:1}
+    .modal .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}
+
+    @media (max-width:800px){:root{--cell-size:48px}} 
+  </style>
+</head>
+<body>
+  <h2>Room calendar — days 1 to 30 (click a cell to book)</h2>
+
+  <div class="topbar">
+    <div class="controls">
+      <label>Month
+        <input id="monthPicker" type="month" />
+      </label>
+      <label>Check-in
+        <input id="topCheckIn" type="date" />
+      </label>
+      <label>Check-out
+        <input id="topCheckOut" type="date" />
+      </label>
+      <button id="assignBtn">Assign range (top)</button>
+      <button id="unassignBtn" class="secondary">Unassign range</button>
+    </div>
+
+    <div class="legend">
+      <div class="item"><div class="sw" style="background:#fff;border:1px solid #ccc"></div> free</div>
+      <div class="item"><div class="sw" style="background:linear-gradient(180deg,var(--occupied),var(--occupied-2))"></div> occupied</div>
+    </div>
+  </div>
+
+  <div class="calendar-wrap">
+    <table id="calendar" class="calendar">
+      <thead>
+        <tr><th>Room / Day</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <div class="info">Click any free cell to open the booking form. Hover an occupied cell to see guest name and view invoice.</div>
+
+  <!-- Booking Modal -->
+  <div id="modal" class="modal-wrap" role="dialog">
+    <div class="modal">
+      <h3 id="modalTitle">New booking</h3>
+      <div class="row"><label>Room<br><input id="mRoom" type="text" readonly /></label></div>
+      <div class="row"><label>Guest name<br><input id="mName" type="text" placeholder="Guest name" /></label></div>
+      <div class="row"><label>Check-in<br><input id="mCheckIn" type="date" /></label><label>Check-out<br><input id="mCheckOut" type="date" /></label></div>
+      <div class="row"><label>Price per night<br><input id="mPrice" type="number" value="1000" /></label></div>
+      <div class="actions"><button id="mCancel" class="secondary">Cancel</button><button id="mSave">Save booking</button></div>
+    </div>
+  </div>
+
+  <!-- Invoice Modal -->
+  <div id="invoiceModal" class="modal-wrap">
+    <div class="modal" id="invoiceContent"></div>
+  </div>
+
+  <script>
+    // Config
+    const rooms = Array.from({length:9},(_,i)=>`room-${i+1}`);
+    const days = Array.from({length:30},(_,i)=>i+1);
+    const STORAGE_KEY = 'room_calendar_bookings_v2';
+
+    // DOM
+    const calendar = document.getElementById('calendar');
+    const tbody = calendar.querySelector('tbody');
+    const monthPicker = document.getElementById('monthPicker');
+    const topCheckIn = document.getElementById('topCheckIn');
+    const topCheckOut = document.getElementById('topCheckOut');
+    const assignBtn = document.getElementById('assignBtn');
+    const unassignBtn = document.getElementById('unassignBtn');
+
+    const modalWrap = document.getElementById('modal');
+    const mRoom = document.getElementById('mRoom');
+    const mName = document.getElementById('mName');
+    const mCheckIn = document.getElementById('mCheckIn');
+    const mCheckOut = document.getElementById('mCheckOut');
+    const mPrice = document.getElementById('mPrice');
+    const mSave = document.getElementById('mSave');
+    const mCancel = document.getElementById('mCancel');
+
+    const invoiceModal = document.getElementById('invoiceModal');
+    const invoiceContent = document.getElementById('invoiceContent');
+
+    // State
+    let bookings = loadBookings(); // array of booking objects {id,room,name,checkIn,checkOut,price}
+    let currentMonth = new Date();
+
+    // helpers
+    function saveBookings(){ localStorage.setItem(STORAGE_KEY, JSON.stringify(bookings)); }
+    function loadBookings(){ try{ return JSON.parse(localStorage.getItem(STORAGE_KEY)) || []; }catch(e){return [];} }
+    function uid(){ return 'b_'+Math.random().toString(36).slice(2,9); }
+
+    // initialize month picker to current month
+    function initMonth(){ const y = currentMonth.getFullYear(); const m = (currentMonth.getMonth()+1).toString().padStart(2,'0'); monthPicker.value = `${y}-${m}`; updateTopDatesFromMonth(); }
+    function updateTopDatesFromMonth(){ // set top date inputs to first two days of month
+      const [y,mm] = monthPicker.value.split('-'); if(!y) return;
+      const d1 = new Date(y, parseInt(mm,10)-1, 1);
+      const d2 = new Date(y, parseInt(mm,10)-1, 2);
+      topCheckIn.value = toISODate(d1);
+      topCheckOut.value = toISODate(d2);
+    }
+
+    function toISODate(d){ return new Date(d.getFullYear(),d.getMonth(),d.getDate()).toISOString().slice(0,10); }
+    function dayNumberFromDateStr(ds){ return new Date(ds).getDate(); }
+
+    // Build header and rows
+    function buildHeader(){ const headerRow = calendar.querySelector('thead tr'); headerRow.querySelectorAll('th:not(:first-child)').forEach(n=>n.remove());
+      for(const d of days){ const th=document.createElement('th'); th.textContent=d; headerRow.appendChild(th); }
+    }
+
+    function isOccupied(room, day, monthISO){ // check any booking covering that day (monthISO used to match month)
+      for(const b of bookings){ if(b.room===room){ // check month match
+          if(b.checkIn.slice(0,7)!==monthISO) continue; // only consider bookings in same month
+          const sd = dayNumberFromDateStr(b.checkIn); const ed = dayNumberFromDateStr(b.checkOut); // checkout is exclusive
+          if(day>=sd && day<ed) return b; }
+      }
+      return null;
+    }
+
+    function buildRows(){ tbody.innerHTML=''; const monthISO = monthPicker.value; for(const r of rooms){ const tr=document.createElement('tr'); const th=document.createElement('td'); th.className='room-name'; th.textContent=r; tr.appendChild(th);
+        for(const d of days){ const td=document.createElement('td'); td.dataset.room=r; td.dataset.day=d; td.dataset.month=monthISO; const booking = isOccupied(r,d,monthISO);
+            if(booking){ td.className='occupied'; td.dataset.bookingId = booking.id; td.title = `${booking.name} (${booking.checkIn} → ${booking.checkOut})`;
+              // tooltip element
+              const tt = document.createElement('div'); tt.className='tooltip'; tt.innerHTML = `<div class="title">${booking.name}</div><div>${r} • ${booking.checkIn} → ${booking.checkOut}</div><div style="margin-top:8px"><button data-invoice="${booking.id}">View invoice</button></div>`;
+              td.appendChild(tt);
+              td.addEventListener('mouseenter', ()=>{ tt.style.display='block'; }); td.addEventListener('mouseleave', ()=>{ tt.style.display='none'; });
+              tt.querySelector('button').addEventListener('click', (e)=>{ e.stopPropagation(); openInvoice(booking.id); });
+            } else { td.className='unassigned'; td.title = `${r} — day ${d} (free)`; }
+            td.addEventListener('click', onCellClick);
+            tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+    }
+
+    // Clicking a cell: if occupied -> show invoice; if free -> open booking modal with prefilled date
+    function onCellClick(e){ const td = e.currentTarget; const room = td.dataset.room; const day = parseInt(td.dataset.day,10); const monthISO = monthPicker.value; const booking = isOccupied(room,day,monthISO);
+      if(booking){ openInvoice(booking.id); return; }
+      // free - open modal
+      const [y,mm] = monthISO.split('-'); if(!y){ alert('Please pick a month first.'); return; }
+      const theDate = new Date(parseInt(y,10), parseInt(mm,10)-1, day);
+      openBookingModal({room,checkIn:toISODate(theDate),checkOut:toISODate(new Date(theDate.getFullYear(),theDate.getMonth(),Math.min(day+1,30))) });
+    }
+
+    // Booking modal
+    function openBookingModal(prefill={}){ mRoom.value = prefill.room || rooms[0]; mName.value = '';
+      mCheckIn.value = prefill.checkIn || topCheckIn.value; mCheckOut.value = prefill.checkOut || topCheckOut.value; mPrice.value = 1000; modalWrap.style.display='flex'; }
+    function closeBookingModal(){ modalWrap.style.display='none'; }
+
+    mCancel.addEventListener('click', ()=>{ closeBookingModal(); });
+    mSave.addEventListener('click', ()=>{
+      const room = mRoom.value; const name = mName.value.trim(); const ci = mCheckIn.value; const co = mCheckOut.value; const price = Number(mPrice.value) || 0;
+      if(!name){ alert('Enter guest name'); return; }
+      if(!ci||!co){ alert('Enter check-in and check-out dates'); return; }
+      if(ci>=co){ alert('Check-out must be after check-in'); return; }
+      // ensure within current month
+      const monthISO = monthPicker.value; if(ci.slice(0,7)!==monthISO || co.slice(0,7)!==monthISO){ if(!confirm('Booking spans outside selected month. Continue?')) return; }
+      // conflict check
+      const sd = dayNumberFromDateStr(ci); const ed = dayNumberFromDateStr(co); const conflicts = [];
+      for(let d=sd; d<ed; d++){ const existing = isOccupied(room,d,ci.slice(0,7)); if(existing) conflicts.push(d); }
+      if(conflicts.length){ alert('Conflicts on days: '+conflicts.join(', ')); return; }
+      const b = {id:uid(), room, name, checkIn:ci, checkOut:co, price}; bookings.push(b); saveBookings(); closeBookingModal(); buildRows(); });
+
+    // Assign/unassign top range
+    assignBtn.addEventListener('click', ()=>{
+      const ci = topCheckIn.value, co = topCheckOut.value; if(!ci||!co||ci>=co){ alert('Pick valid check-in/out'); return; }
+      const room = rooms[0]; // assign for all rooms? We'll ask user to click cells; for simplicity let's ask confirm
+      if(!confirm('Use top dates to book selected room by clicking its cells individually, or click OK to auto-assign for all rooms?')) return;
+    });
+
+    unassignBtn.addEventListener('click', ()=>{
+      const ci = topCheckIn.value, co = topCheckOut.value; if(!ci||!co||ci>=co){ alert('Pick valid check-in/out'); return; }
+      const monthISO = monthPicker.value; const sd=dayNumberFromDateStr(ci), ed=dayNumberFromDateStr(co);
+      // remove bookings that fully overlap this range in this month
+      bookings = bookings.filter(b=>{
+        if(b.checkIn.slice(0,7)!==monthISO) return true;
+        const bsd = dayNumberFromDateStr(b.checkIn), bed = dayNumberFromDateStr(b.checkOut);
+        // keep booking if it doesn't overlap range
+        return (bed<=sd) || (bsd>=ed);
+      }); saveBookings(); buildRows();
+    });
+
+    // Invoice
+    function openInvoice(id){ const b = bookings.find(x=>x.id===id); if(!b) return; const nights = (new Date(b.checkOut)-new Date(b.checkIn))/(1000*60*60*24); const total = nights * b.price;
+      invoiceContent.innerHTML = `<h3>Invoice</h3><div><strong>Guest:</strong> ${b.name}</div><div><strong>Room:</strong> ${b.room}</div><div><strong>Stay:</strong> ${b.checkIn} → ${b.checkOut} (${nights} nights)</div><div><strong>Price / night:</strong> ₹ ${b.price}</div><div style="margin-top:8px;font-weight:700">Total: ₹ ${total}</div><div style="margin-top:12px;display:flex;justify-content:flex-end"><button id="invClose" class="secondary">Close</button><button id="invDelete">Delete Booking</button></div>`;
+      invoiceModal.style.display='flex'; document.getElementById('invClose').addEventListener('click', ()=>{ invoiceModal.style.display='none'; }); document.getElementById('invDelete').addEventListener('click', ()=>{ if(confirm('Delete this booking?')){ bookings = bookings.filter(x=>x.id!==id); saveBookings(); invoiceModal.style.display='none'; buildRows(); } }); }
+
+    // init
+    monthPicker.addEventListener('change', ()=>{ updateTopDatesFromMonth(); buildRows(); });
+    initMonth(); buildHeader(); buildRows();
+
+    // expose for debug
+    window._ROOM_BOOK = {bookings, saveBookings, loadBookings, buildRows};
+  </script>
+</body>
+</html>
